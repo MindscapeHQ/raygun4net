@@ -10,6 +10,7 @@ namespace Mindscape.Raygun4Net.Storage
   public class IsolatedRaygunOfflineStorage : IRaygunOfflineStorage
   {
     private string _folderNameHash = null;
+    private bool _legacyCleanupAttempted = false;
     private const string RaygunBaseDirectory = "Raygun";
     private const string RaygunFileFormat = ".json";
 
@@ -178,16 +179,89 @@ namespace Mindscape.Raygun4Net.Storage
       if (string.IsNullOrEmpty(_folderNameHash))
       {
         _folderNameHash = PerformHash(apiKey);
+
+        // The folder name format changed when the hash algorithm moved from
+        // MD5 to SHA256, so tidy up any legacy folders once per instance.
+        if (_folderNameHash != null && !_legacyCleanupAttempted)
+        {
+          _legacyCleanupAttempted = true;
+          TryCleanupLegacyFolders();
+        }
       }
 
       // If successful return the correct path.
       return (_folderNameHash == null) ? null : Path.Combine(RaygunBaseDirectory, _folderNameHash);
     }
 
+    private void TryCleanupLegacyFolders()
+    {
+      // Best effort only: failing to remove legacy data must never prevent
+      // the current folder from being used.
+      try
+      {
+        using (var storage = GetIsolatedStorageScope())
+        {
+          // Legacy folders are identified by their name format alone: the old
+          // MD5 hash produced 32 hexadecimal characters, while the current
+          // SHA256 hash produces 64. The MD5 hash itself cannot be recomputed
+          // here, as MD5 is exactly what FIPS compliance mode disallows.
+          foreach (var directoryName in storage.GetDirectoryNames(Path.Combine(RaygunBaseDirectory, "*")))
+          {
+            if (!IsLegacyFolderName(directoryName))
+            {
+              continue;
+            }
+
+            try
+            {
+              var legacyDirectory = Path.Combine(RaygunBaseDirectory, directoryName);
+
+              foreach (var fileName in storage.GetFileNames(Path.Combine(legacyDirectory, "*")))
+              {
+                storage.DeleteFile(Path.Combine(legacyDirectory, fileName));
+              }
+
+              storage.DeleteDirectory(legacyDirectory);
+            }
+            catch
+            {
+              // Continue on to the next legacy folder.
+            }
+          }
+        }
+      }
+      catch
+      {
+        // Legacy cleanup is optional housekeeping.
+      }
+    }
+
+    private bool IsLegacyFolderName(string directoryName)
+    {
+      if (string.IsNullOrEmpty(directoryName) || directoryName.Length != 32)
+      {
+        return false;
+      }
+
+      foreach (var c in directoryName)
+      {
+        bool isHexDigit = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+
+        if (!isHexDigit)
+        {
+          return false;
+        }
+      }
+
+      return true;
+    }
+
     private string PerformHash(string input)
     {
-      // Use input string to calculate MD5 hash
-      using (var hasher = MD5.Create())
+      // Use input string to calculate SHA256 hash. SHA256 is FIPS compliant,
+      // unlike the MD5 hash used previously, which throws on machines with
+      // FIPS compliance mode enabled.
+      using (var hasher = SHA256.Create())
       {
         var inputBytes = Encoding.ASCII.GetBytes(input);
         var hashBytes = hasher.ComputeHash(inputBytes);
