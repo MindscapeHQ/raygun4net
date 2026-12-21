@@ -1,3 +1,5 @@
+using System.IO;
+using System.IO.IsolatedStorage;
 using System.Linq;
 using Mindscape.Raygun4Net.Storage;
 using NUnit.Framework;
@@ -156,6 +158,46 @@ namespace Mindscape.Raygun4Net.Tests.Storage
       // There should be one file under the first API key.
       Assert.That(_storageOne.FetchAll(apiKeyOne).Count, Is.EqualTo(1));
       Assert.That(_storageTwo.FetchAll(apiKeyTwo).Count, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void Store_LegacyMd5FolderExists_LegacyFolderIsRemovedAndNewFolderUsesSha256Name()
+    {
+      // Create a leftover folder in the format the old MD5 hash produced
+      // (32 hexadecimal characters) with an old report inside it.
+      const string legacyFolderName = "0123456789ABCDEF0123456789ABCDEF";
+      var legacyDirectory = Path.Combine("Raygun", legacyFolderName);
+
+      using (var storage = IsolatedStorageFile.GetUserStoreForAssembly())
+      {
+        storage.CreateDirectory(legacyDirectory);
+
+        using (var stream = new IsolatedStorageFileStream(Path.Combine(legacyDirectory, "legacy.json"), FileMode.Create, storage))
+        using (var writer = new StreamWriter(stream))
+        {
+          writer.Write("LegacyData");
+        }
+      }
+
+      // Using the storage tidies up the legacy folder.
+      Assert.That(_storageOne.Store("DummyData", TestApiKey), Is.True);
+
+      using (var storage = IsolatedStorageFile.GetUserStoreForAssembly())
+      {
+        var folderNames = storage.GetDirectoryNames(Path.Combine("Raygun", "*"));
+
+        // The legacy folder is gone.
+        Assert.That(folderNames, Does.Not.Contain(legacyFolderName));
+
+        // The folder created for the test key uses the SHA256 name format
+        // (64 hexadecimal characters).
+        Assert.That(folderNames.Any(name => name.Length == 64), Is.True);
+      }
+
+      // And the new message is retrievable from the new folder.
+      var files = _storageOne.FetchAll(TestApiKey);
+      Assert.That(files.Count, Is.EqualTo(1));
+      Assert.That(files.First().Contents, Is.EqualTo("DummyData"));
     }
   }
 }
